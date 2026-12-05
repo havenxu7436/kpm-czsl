@@ -1,0 +1,10 @@
+torch>=2.3
+torchvision>=0.18
+numpy>=1.24,<3
+scipy>=1.10
+Pillow>=9
+pytorch-pretrained-vit==0.0.7
+einops>=0.5
+PyYAML>=6
+clip @ git+https://github.com/openai/CLIP.git@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6
+huggingface_hub>=0.25,<2
