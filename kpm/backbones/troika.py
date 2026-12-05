@@ -6,12 +6,14 @@ import sys
 import torch
 from torch.nn import functional as F
 
+from ..data import TroikaImages
+
 
 class Troika:
     def __init__(self, args):
         code = Path(args.troika_code).resolve()
         sys.path.insert(0, str(code))
-        from dataset import CompositionDataset, transform_image
+        from dataset import transform_image
         from model.model_factory import get_model
         from parameters import parser
         from utils import load_args
@@ -21,15 +23,10 @@ class Troika:
         cfg.clip_arch = str(args.clip_weights)
         cfg.dataset_path = str(args.data)
         cfg.open_world = args.world == "ow"
-        data = CompositionDataset(str(args.data), args.split, open_world=cfg.open_world)
+        data = TroikaImages(args.data, args.split, args.world, "troika")
         data.transform = transform_image("val")
         self.data = data
-        names = data.train_pairs if args.split == "train" else data.pairs
-        self.pairs = torch.tensor([(data.attr2idx[a], data.obj2idx[o]) for a, o in names])
-        seen = set(data.train_pairs)
-        closed = seen | set(data.val_pairs if args.split == "val" else data.test_pairs)
-        self.seen = torch.tensor([pair in seen for pair in names])
-        self.allowed = torch.tensor([cfg.open_world or pair in closed for pair in names])
+        self.pairs, self.seen, self.allowed = data.pairs, data.seen, data.allowed
 
         def normalize(names):
             return [name.replace(".", " ").lower() for name in names]
@@ -49,11 +46,12 @@ class Troika:
             torch.load(args.checkpoint, map_location="cpu", weights_only=True)
         )
         self.cfg = cfg
-        self.bounded = cfg.open_world and len(names) >= 20000
+        self.bounded = cfg.open_world and len(self.pairs) >= 20000
         branches = [[], [], []]
         for group in self.pairs.cuda().split(cfg.text_encoder_batch_size):
-            for blocks, features in zip(branches, self.model.encode_text_for_open(group)):
-                blocks.append(features)
+            for i, features in enumerate(self.model.encode_text_for_open(group)):
+                if not self.bounded or i == 0 or not branches[i]:
+                    branches[i].append(features)
         self.repeats = len(branches[0])
         self.text = [
             blocks[0] if self.bounded and i else torch.cat(blocks)
@@ -63,7 +61,9 @@ class Troika:
 
         def capture(branch):
             def collect(module, args, output):
-                self.visual[branch] = (output / output.norm(dim=-1, keepdim=True)).float()
+                self.visual[branch] = (
+                    output / output.norm(dim=-1, keepdim=True)
+                ).float()
 
             return collect
 
@@ -73,7 +73,9 @@ class Troika:
     def batch(self, batch, train):
         pairs = self.pairs.cuda()
         if self.bounded:
-            scores = score_candidates(self.model, batch, self.text, pairs, self.repeats, 1024)[0]
+            scores = score_candidates(
+                self.model, batch, self.text, pairs, self.repeats, 1024
+            )[0]
         else:
             predictions = self.model.forward_for_open(batch, self.text)
             comp, attr, obj = predictions
@@ -103,7 +105,9 @@ def score_candidates(model, batch, text_banks, pairs, text_chunks, query_block):
             refined = queries.unsqueeze(0) + model.lamda * refined
             refined = refined / refined.norm(dim=-1, keepdim=True)
             blocks.append(
-                torch.einsum("bd,bkd->bk", features, refined * model.clip.logit_scale.exp())
+                torch.einsum(
+                    "bd,bkd->bk", features, refined * model.clip.logit_scale.exp()
+                )
             )
         scored = torch.cat(blocks, dim=-1)
         if branch and text_chunks > 1:

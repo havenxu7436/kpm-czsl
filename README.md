@@ -3,42 +3,26 @@
 <p align="center"><strong>Knowledge Pair Marginalization for Compositional Zero-Shot Learning</strong></p>
 
 <p align="center">
+  <a href="docs/usage.md">🔁 Reproduce</a> &nbsp;·&nbsp;
   <a href="docs/datasets.md">📦 Datasets</a> &nbsp;·&nbsp;
-  <a href="#quick-start">⚡ Quick start</a> &nbsp;·&nbsp;
   <a href="#backbones">🧩 Backbones</a> &nbsp;·&nbsp;
   <a href="#method">📐 Method</a>
 </p>
 
-<p align="center">
-  <kbd>Python 3.11</kbd> &nbsp; <kbd>PyTorch ≥ 2.3</kbd> &nbsp; <kbd>CUDA</kbd>
-</p>
+<p align="center"><kbd>Python 3.11</kbd> &nbsp; <kbd>PyTorch</kbd> &nbsp; <kbd>CUDA</kbd></p>
 
-KPM scores pairs of object and attribute descriptions against an image, then combines their evidence with a frozen backbone’s composition score.
-
-![Figure 1. CPF predicts from visual features. KPM adds an evidence path through object and attribute knowledge pairs.](assets/figure-1-overview.png)
-
-## Quick start
-
-With a [trained CPF checkpoint](docs/usage.md#checkpoints), run KPM on UT-Zappos50K.
-
-```bash
-python -m pip install -r requirements.txt
-python scripts/prepare_data.py ut-zappos
-bash scripts/run.sh cpf ut-zappos datasets/ut-zappos weights/cpf.pt runs/cpf-ut
-```
-
-[Downloads for all three datasets](docs/datasets.md) · [Training and evaluation guide](docs/usage.md)
+![Figure 1. The CPF baseline and its extension with knowledge-pair marginalization.](assets/figure-1-overview.png)
 
 ## Backbones
 
-| KPM integration | Visual encoder | Upstream |
+| Backbone | Reproduce from public pretraining | KPM adapter |
 | --- | --- | --- |
-| [CPF](kpm/backbones/cpf.py) | ViT-B/16 | [CPF](https://github.com/Pieux0/CPF) |
-| [CLIP-based CPF](kpm/backbones/clip_cpf.py) | CLIP ViT-L/14 | [CPF](https://github.com/Pieux0/CPF) · [CLIP](https://github.com/openai/CLIP) |
-| [Troika](kpm/backbones/troika.py) | CLIP ViT-L/14 | [Troika](https://github.com/bighuang624/Troika) |
+| CPF · ViT-B/16 | [Train CPF → fit KPM](docs/usage.md#cpf) | [CPF features and scores](kpm/backbones/cpf.py) |
+| CLIP-based CPF · ViT-L/14 | [Train CLIP-based CPF → fit KPM](docs/usage.md#clip-based-cpf) | [CLIP features and prompts](kpm/backbones/clip_cpf.py) |
+| Troika · ViT-L/14 | [Train Troika → fit KPM](docs/usage.md#troika) | [Troika branches and fusion](kpm/backbones/troika.py) |
 
 ## Method
 
-![Figure 2. Visual encoding, fixed primitive knowledge, and knowledge-pair marginalization for a slipper image.](assets/figure-2-architecture.png)
+![Figure 2. Visual encoding, fixed primitive knowledge and knowledge-pair marginalization.](assets/figure-2-architecture.png)
 
-[Knowledge head](kpm/head.py) · [Primitive knowledge source (LOGICZSL)](https://github.com/Pieux0/LOGICZSL)
+[Knowledge head and score fusion](kpm/head.py) · [CPF](https://github.com/Pieux0/CPF) · [LOGICZSL](https://github.com/Pieux0/LOGICZSL) · [Troika](https://github.com/bighuang624/Troika)

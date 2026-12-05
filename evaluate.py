@@ -10,15 +10,9 @@ from kpm.engine import Cache, evaluate
 
 def main(args):
     data = Cache(args.cache)
-    checkpoint = torch.load(args.head, map_location="cpu", weights_only=True)
-    if data.meta["split"] == "train" or data.identity() != checkpoint["identity"]:
-        raise ValueError("Use a validation/test cache matching the head and frozen backbone")
-    head = data.head(checkpoint["config"], args.device)
-    state = head.state_dict()
-    if set(checkpoint["weights"]) != set(dict(head.named_parameters())):
-        raise ValueError("Expected the visual, object and attribute projections")
-    state.update(checkpoint["weights"])
-    head.load_state_dict(state)
+    if data.meta["split"] == "train":
+        raise ValueError("Evaluate on a validation or test split")
+    head = data.load_head(args.head, args.device)
     metrics = evaluate(
         data,
         head,

@@ -1,49 +1,87 @@
-# Run KPM
+# Reproduce KPM
 
-Clone the repository and install the dependencies in a Python 3.11 environment with CUDA-enabled PyTorch. Run the commands from the repository root.
+Run the commands from the repository root. Each run trains the backbone, freezes it, fits KPM and evaluates closed-world (CW) and open-world (OW) candidates.
+
+## Environment
+
+Use Python 3.11, Git and a CUDA GPU. CLIP-based CPF uses bfloat16. Install a CUDA build of PyTorch and torchvision for your GPU, then install the remaining dependencies. [PyTorch installation](https://pytorch.org/get-started/locally/)
 
 ```bash
 git clone https://github.com/havenxu7436/kpm-czsl.git
 cd kpm-czsl
 python -m pip install -r requirements.txt
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-## Checkpoints
+The runner downloads missing datasets to `datasets/` and verifies the public encoder weights in `weights/` (`B_16.pth` or `ViT-L-14.pt`). Fixed knowledge banks and GloVe name vectors are included. Use `--data /path/to/benchmark` or `--weights-dir /path/to/weights` for existing downloads. [Dataset sources](datasets.md) · [GloVe](https://nlp.stanford.edu/projects/glove/)
 
-| Backbone | Supply |
-| --- | --- |
-| `cpf` | Trained ViT-B/16 CPF state dictionary, optionally nested under `model`. The native layout includes `feat_extractor`, `objc_embedder`, `attrc_embedder` and `projection_1`. |
-| `clip-cpf` | Trained CLIP-based CPF state dictionary with `base`, primitive prompts and composition branches. The loader infers the projection width and pair prompt from the weights. |
-| `troika` | Trained Troika `val_best.pt`, OpenAI ViT-L/14 weights and the upstream checkout below. |
+## CPF
 
-Use the vocabulary and natural split matching your checkpoint. The three frozen knowledge banks are included. [Dataset downloads](datasets.md)
-
-## Train and evaluate
+Train the ViT-B/16 encoder and CPF heads from ImageNet pretraining with fixed GloVe primitive embeddings. Select the backbone on CW validation, then fit a separate KPM head for each dataset and seed.
 
 ```bash
-bash scripts/run.sh cpf ut-zappos datasets/ut-zappos weights/cpf.pt runs/cpf-ut
-bash scripts/run.sh clip-cpf ut-zappos datasets/ut-zappos weights/clip-cpf.pt runs/clip-cpf-ut
+for dataset in mit-states ut-zappos cgqa; do
+  for seed in 3351 3352 3353; do
+    python reproduce.py cpf "$dataset" --seed "$seed"
+  done
+done
 ```
 
-For Troika, prepare the pinned upstream source alongside KPM. Set `TROIKA_CODE` to its `code/` directory if installed elsewhere.
+## CLIP-based CPF
+
+Fine-tune the ViT-L/14 visual encoder, primitive prompts and composition branches from OpenAI CLIP. The CW profile uses a learned pair prompt, with a 1024-wide projection on C-GQA and 768 elsewhere.
 
 ```bash
-git clone https://github.com/bighuang624/Troika.git ../Troika
-git -C ../Troika checkout --detach 1f3c546d2ba653e4e2918f0a0437496cd6dbb588
-bash scripts/run.sh troika ut-zappos datasets/ut-zappos weights/val_best.pt runs/troika-ut weights/ViT-L-14.pt
+for dataset in mit-states ut-zappos cgqa; do
+  python reproduce.py clip-cpf "$dataset" --clip-selection cw
+done
+for dataset in ut-zappos cgqa; do
+  python reproduce.py clip-cpf "$dataset" --clip-selection ow
+done
 ```
 
-The runner caches frozen features, trains the knowledge head, selects the earliest epoch with maximum closed-world validation AUC and evaluates both worlds. Troika selects its open-world feasibility threshold on validation data. Choose a fresh output directory with space for the open-world score cache (four bytes per image–candidate pair).
+The OW profiles train their own 768-wide backbones. UT-Zappos50K composes primitive text embeddings, while C-GQA uses the pair prompt with a lower head learning rate. MIT-States uses the shared profile. Each run evaluates the same fitted head in both worlds. The default seed is 3351. [OpenAI CLIP](https://github.com/openai/CLIP)
 
-| Setting | Value |
-| --- | --- |
-| Head | Three bias-free rank-32 projections, gain 0.1, temperature 0.05 |
-| Optimizer | Adam, learning rate 0.0001, weight decay 0.00005, 10 epochs |
-| Batch size | 32 for MIT-States, 64 for UT-Zappos50K and C-GQA |
-| Head seed | Override with `SEED`. Default 3351 for CPF variants, 0 for Troika. Use matching CPF checkpoints for seeds 3351, 3352 and 3353. |
+## Troika
 
-## Individual stages
+Train the three branches from OpenAI ViT-L/14 using the pinned Troika dataset configuration. The runner checks out the upstream source alongside KPM. For an existing checkout, pass `--troika-code /path/to/Troika/code`. [Pinned upstream source](https://github.com/bighuang624/Troika/tree/1f3c546d2ba653e4e2918f0a0437496cd6dbb588/code)
 
-[Extract frozen features](../extract.py) → [Train the head](../train.py) → [Evaluate](../evaluate.py). Each command accepts `--help`.
+```bash
+for dataset in mit-states ut-zappos cgqa; do
+  python reproduce.py troika "$dataset" --seed 0
+done
+```
 
-For explanation probabilities, use `head.posterior(features, pairs)`. Features concatenate the object and attribute branches. Candidate indices are ordered as `[attribute, object]`; the posterior axes are image, candidate, object slot and attribute slot.
+MIT-States selects the backbone by validation loss. UT-Zappos50K and C-GQA use validation AUC. KPM fits on seen-pair composition logits, adds evidence to Troika’s fused inference scores and selects its OW feasibility threshold on validation before testing.
+
+## KPM training and outputs
+
+| Stage | Implementation | What it does |
+| --- | --- | --- |
+| Freeze and extract | [extract.py](../extract.py) | Cache native scores and concatenated object–attribute features in candidate order. |
+| Fit KPM | [train.py](../train.py) | Optimize three rank-32 projections on seen pairs for ten epochs. Keep the first maximum CW validation AUC. |
+| Fuse and evaluate | [head.py](../kpm/head.py) · [evaluate.py](../evaluate.py) | Add evidence in the backbone’s native score units and evaluate the selected head on CW and OW test splits. |
+
+Find each run under `runs/<backbone>/<dataset>/`, for example `seed-0/` for Troika or `seed-3351-cw/` for CLIP-based CPF. Each directory contains the trained `backbone.pt`, selected `head.pt`, feature caches and `test-cw.json` / `test-ow.json`. Troika also writes `calibration.json`.
+
+Use `--out` to select a fresh directory. Each score cache needs four bytes per image–candidate pair. Reduce `--extract-batch` for limited GPU memory. CPF-family trainers also accept `--micro-batch`. The runner uses `--workers 0` on Windows. To fit a new head on your own completed backbone, pass `--from-backbone /path/to/backbone.pt`. [Runner options](../reproduce.py)
+
+## Use the head in your code
+
+To load a trained head and score an image from its feature cache:
+
+```python
+from pathlib import Path
+import torch
+from kpm.engine import Cache
+
+run = Path("runs/troika/ut-zappos/seed-0")
+cache = Cache(run / "test-cw")
+head = cache.load_head(run / "head.pt")
+with torch.inference_mode():
+    features = cache.features[:1]
+    scores = head.fuse(cache.scores[:1], features, cache.pairs, backbone=cache.meta["backbone"])
+    posterior = head.posterior(features, cache.pairs[:1])  # one candidate, 5 × 4 slots
+```
+
+For new images, concatenate object features first, then attribute features. Each candidate is `[attribute_id, object_id]`. Pass the three-branch native inference score before calibration. When fitting the head, set `training_logits=True` and pass seen-pair composition logits (CPF cosine divided by 0.05, or raw Troika logits).

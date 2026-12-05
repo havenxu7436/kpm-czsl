@@ -10,9 +10,10 @@ class KnowledgePairHead(nn.Module):
     def __init__(self, visual_width, bank, config):
         super().__init__()
         rank = config["rank"]
+        self.temperature = config["temperature"]
         self.scale = config["gain"] * math.sqrt(rank) / config["temperature"]
         with torch.random.fork_rng(devices=[]):
-            torch.manual_seed(700000 + config["seed"])
+            torch.manual_seed(config.get("init_seed", 700000 + config["seed"]))
             self.visual = nn.Linear(2 * visual_width, rank, bias=False)
             self.object = nn.Linear(300, rank, bias=False)
             self.attribute = nn.Linear(300, rank, bias=False)
@@ -20,7 +21,9 @@ class KnowledgePairHead(nn.Module):
                 nn.init.xavier_uniform_(projection.weight)
         objects, attrs = bank["object_knowledge"], bank["attribute_knowledge"]
         if objects.shape[1:] != (5, 300) or attrs.shape[1:] != (4, 300):
-            raise ValueError("Expected five object slots and four attribute slots of width 300")
+            raise ValueError(
+                "Expected five object slots and four attribute slots of width 300"
+            )
         po = bank["object_mass"].float()
         pa = bank["attribute_mass"].float()
         self.register_buffer("objects", objects.float().detach())
@@ -44,6 +47,24 @@ class KnowledgePairHead(nn.Module):
 
     def evidence(self, query, dictionary):
         return self.log_weights(query, dictionary).logsumexp(dim=-1)
+
+    def fuse(
+        self, base, features, pairs, *, backbone, training_logits=False, chunk_size=512
+    ):
+        """Add KPM evidence to native training logits or fused inference scores."""
+        if backbone not in ("cpf", "clip-cpf", "troika"):
+            raise ValueError(f"Unknown backbone: {backbone}")
+        if base.shape != (features.shape[0], pairs.shape[0]):
+            raise ValueError("Expected one native score per image and candidate")
+        scale = 1.0 if training_logits or backbone == "troika" else self.temperature
+        query = self.query(features)
+        blocks = []
+        for scores, candidates in zip(
+            base.split(chunk_size, 1), pairs.split(chunk_size)
+        ):
+            evidence = self.evidence(query, self.dictionary(candidates))
+            blocks.append(scores + scale * evidence)
+        return torch.cat(blocks, dim=1)
 
     def posterior(self, features, pairs):
         """Return explanation probabilities [image, candidate, object slot, attribute slot]."""

@@ -16,18 +16,44 @@ def attend(query, keys, values):
 
 
 class ClipCPF(nn.Module):
-    def __init__(self, attrs, objs, state):
+    def __init__(
+        self, attrs, objs, state=None, *, pretrained=None, wide=False, pair_anchor=True
+    ):
         super().__init__()
-        pair_anchor = "context.pair" in state
-        wide = "visual_basis" in state
-        clip_weights = {k[5:]: v for k, v in state.items() if k.startswith("base.")}
+        if state is None:
+            pretrained_clip = torch.jit.load(str(pretrained), map_location="cpu")
+            clip_weights = pretrained_clip.state_dict()
+            clip_weights["positional_embedding"] = clip_weights["positional_embedding"][
+                :8
+            ]
+            del pretrained_clip
+        else:
+            pair_anchor = "context.pair" in state
+            wide = "visual_basis" in state
+            clip_weights = {k[5:]: v for k, v in state.items() if k.startswith("base.")}
         base = build_model(clip_weights).float()
+        if (
+            base.visual.conv1.weight.shape != (1024, 3, 14, 14)
+            or base.context_length != 8
+        ):
+            raise ValueError("Expected OpenAI ViT-L/14 with eight text positions")
         self.base = base.eval().requires_grad_(False)
         self.pair_anchor = pair_anchor
         self.na, self.no = len(attrs), len(objs)
-        self.words = nn.Parameter(torch.empty_like(state["words"]))
+        with torch.no_grad():
+            tokens = clip.tokenize(
+                [name.lower().replace(".", " ") for name in attrs + objs]
+            )
+            words = base.token_embedding(tokens)
+            self.words = nn.Parameter(
+                torch.stack(
+                    [row[1:end].mean(0) for row, end in zip(words, tokens.argmax(1))]
+                )
+            )
         self.context = nn.ParameterDict()
-        forms = dict(attr="a photo of x object", obj="a photo of x", pair="a photo of x x")
+        forms = dict(
+            attr="a photo of x object", obj="a photo of x", pair="a photo of x x"
+        )
         for name, form in forms.items():
             ids = clip.tokenize(form, context_length=8)
             prefix = base.token_embedding(ids)[0].detach()
@@ -37,7 +63,12 @@ class ClipCPF(nn.Module):
         w, d = base.visual.conv1.out_channels, base.text_projection.size(1)
         self.wide = wide
         if wide:
-            self.register_buffer("visual_basis", torch.empty_like(state["visual_basis"]))
+            basis = (
+                torch.linalg.qr(base.visual.proj.detach().double()).Q.float()
+                if state is None
+                else torch.empty_like(state["visual_basis"])
+            )
+            self.register_buffer("visual_basis", basis)
             self.text_lift = nn.Linear(d, w, bias=False)
             d = w
         self.obj_proj = nn.Linear(w, d)
@@ -49,7 +80,28 @@ class ClipCPF(nn.Module):
             del self.context["pair"]
             self.text_comp = Composer(d, dropout=0)
 
-        self.load_state_dict(state)
+        if state is not None:
+            self.load_state_dict(state)
+        else:
+            self.base.visual.requires_grad_(True)
+            with torch.no_grad():
+                projection = base.visual.proj.T
+                if wide:
+                    self.text_lift.weight.copy_(self.visual_basis)
+                    projection = self.visual_basis @ projection
+                for layer in (self.obj_proj, self.attr_proj):
+                    layer.weight.copy_(projection)
+                    layer.bias.zero_()
+                self.fuse.weight.copy_(torch.eye(w).repeat(1, 3) / 3)
+                self.fuse.bias.zero_()
+                composers = (
+                    [self.visual_comp]
+                    if pair_anchor
+                    else [self.visual_comp, self.text_comp]
+                )
+                for composer in composers:
+                    composer.mod[-1].weight.zero_()
+                    composer.mod[-1].bias.zero_()
 
     def train(self, mode=True):
         super().train(mode)
@@ -151,3 +203,50 @@ class ClipCPF(nn.Module):
             F.normalize(attr, dim=-1) @ F.normalize(attrs, dim=-1).T,
             F.normalize(obj, dim=-1) @ F.normalize(objs, dim=-1).T,
         )
+
+
+def train_step(model, batch_data, pairs, micro):
+    images, targets_a, targets_o, targets_c = batch_data
+    count = len(images)
+    words = F.dropout(model.words, p=0.3, training=True)
+    words_leaf = words.detach().requires_grad_(True)
+    ai, oi = model.primitive_indices()
+    compose_primitives = not model.pair_anchor
+    specs = (
+        [("attr", ai), ("obj", oi)]
+        if compose_primitives
+        else [("pair", pairs), ("attr", ai), ("obj", oi)]
+    )
+    with torch.no_grad():
+        tables = [model.table(kind, idx, words_leaf) for kind, idx in specs]
+    for table in tables:
+        table.requires_grad_(True)
+    pa, po = tables[-2:]
+    if compose_primitives:
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            composed = model.compose_primitive_text(pairs, pa, po)
+        pc = composed.detach().requires_grad_(True)
+    else:
+        pc = tables[0]
+    total = 0.0
+    for start in range(0, count, micro):
+        sl = slice(start, start + micro)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            _, vi, a, o = model(images[sl].cuda(non_blocking=True), (pa, po))
+            logits = vi @ F.normalize(pc, dim=-1).T
+            loss = (
+                F.cross_entropy(logits / 0.05, targets_c[sl].cuda(), reduction="sum")
+                + 0.6 * F.cross_entropy(a / 0.05, targets_a[sl].cuda(), reduction="sum")
+                + 0.4 * F.cross_entropy(o / 0.05, targets_o[sl].cuda(), reduction="sum")
+            ) / count
+        loss.backward()
+        total += loss.item()
+    # Rerun each frozen text-encoder chunk with the same dropped word vectors.
+    # The full softmax and all training pairs contributed to the gradients above.
+    if compose_primitives:
+        composed.backward(pc.grad)
+    for (kind, indices), table in zip(specs, tables):
+        for idx, grad in zip(indices.split(96), table.grad.split(96)):
+            model.encode(kind, idx, words_leaf).backward(grad)
+    words.backward(words_leaf.grad)
+    return total
