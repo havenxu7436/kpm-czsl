@@ -42,7 +42,3 @@ bash scripts/run.sh cpf ut-zappos datasets/ut-zappos weights/cpf.pt runs/cpf-ut
 ![Figure 2. Visual encoding, fixed primitive knowledge, and knowledge-pair marginalization for a slipper image.](assets/figure-2-architecture.png)
 
 [Knowledge head](kpm/head.py) · [Primitive knowledge source (LOGICZSL)](https://github.com/Pieux0/LOGICZSL)
-
----
-
-**Contributor** · [Haven Xu (@havenxu7436)](https://github.com/havenxu7436)
