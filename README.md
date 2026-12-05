@@ -3,12 +3,15 @@
 <p align="center"><strong>Knowledge Pair Marginalization for Compositional Zero-Shot Learning</strong></p>
 
 <p align="center">
-  <a href="#overview">Overview</a> &nbsp;·&nbsp;
-  <a href="#main-results">Main results</a> &nbsp;·&nbsp;
-  <a href="#reproduce">Reproduce</a> &nbsp;·&nbsp;
-  <a href="docs/datasets.md">Datasets</a> &nbsp;·&nbsp;
-  <a href="#method">Method</a>
+  <a href="#overview">🧭 Overview</a> &nbsp;·&nbsp;
+  <a href="#main-results">📊 Main results</a> &nbsp;·&nbsp;
+  <a href="docs/usage.md">🔁 Reproduce</a> &nbsp;·&nbsp;
+  <a href="docs/datasets.md">📦 Datasets</a> &nbsp;·&nbsp;
+  <a href="#backbones">🧩 Backbones</a> &nbsp;·&nbsp;
+  <a href="#method">📐 Method</a>
 </p>
+
+<p align="center"><kbd>Python 3.11</kbd> &nbsp; <kbd>PyTorch</kbd> &nbsp; <kbd>CUDA</kbd></p>
 
 ## Overview
 
